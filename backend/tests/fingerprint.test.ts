@@ -551,3 +551,171 @@ test("Markdown notes are compared on their text", async () => {
     .send({ kind: "notes", fingerprint: fp, exclude: first.body.data._id });
   assert.equal(check.body.data.matches.length, 0);
 });
+
+test("a copy uploaded without a fingerprint is caught by the server job and held for review", async () => {
+  const { runNextJob } = await import("../src/processing/jobs.js");
+  // Trusted: uploads are published at once, so a missed copy would go public.
+  await account("contributor", true);
+  await account("admin");
+  const contributor = await login("contributor");
+  const admin = await login("admin");
+  const o = await offering();
+  const original = await typedPdf(lorem(41, 500));
+  const metadata = {
+    title: "Maths 2023 end sem",
+    offerings: [String(o._id)],
+    year: 2023,
+  };
+  const first = await upload(
+    contributor,
+    "contributor",
+    "papers",
+    { ...metadata, fingerprint: await computeFingerprint(original) },
+    original,
+  );
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  while (await runNextJob());
+  // A client that sends no fingerprint (a script, or a browser where pdf.js failed)
+  // passes the check the request makes, because there is nothing to compare.
+  const copyBytes = await typedPdf(lorem(41, 500), 13);
+  const copy = await upload(
+    contributor,
+    "contributor",
+    "papers",
+    { ...metadata, title: "Maths 2023 (copy)" },
+    copyBytes,
+  );
+  assert.equal(copy.status, 201, JSON.stringify(copy.body));
+  assert.equal(copy.body.data.status, "published");
+  while (await runNextJob());
+  const held: any = await Paper.findById(copy.body.data._id).lean();
+  assert.equal(held.status, "pending");
+  assert.equal(held.duplicateOf.title, "Maths 2023 end sem");
+  assert.equal(String(held.duplicateOf.item), first.body.data._id);
+  assert.ok(held.duplicateOf.similarity >= 80);
+  // The older item is the original and is left alone.
+  const kept: any = await Paper.findById(first.body.data._id).lean();
+  assert.equal(kept.status, "published");
+  assert.equal(kept.duplicateOf, undefined);
+  // The public never sees the flag; the contributor sees why the upload is pending.
+  const pub = await request(app).get("/api/papers");
+  assert.deepEqual(
+    pub.body.data.map((p: any) => p.title),
+    ["Maths 2023 end sem"],
+  );
+  for (const item of pub.body.data) assert.equal(item.duplicateOf, undefined);
+  const mine = await contributor.agent.get("/api/contributor/papers");
+  const listed = mine.body.data.find((p: any) => p._id === copy.body.data._id);
+  assert.equal(listed.duplicateOf.title, "Maths 2023 end sem");
+  // Approving it is the admin's decision to keep both: later scans leave it alone.
+  const approved = await admin.agent
+    .post(`/api/admin/papers/${copy.body.data._id}/approve`)
+    .set("X-CSRF-Token", admin.csrf)
+    .send({});
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const scan = await admin.agent
+    .post("/api/admin/duplicates/scan")
+    .set("X-CSRF-Token", admin.csrf)
+    .send({ all: true });
+  assert.equal(scan.status, 200);
+  while (await runNextJob());
+  const after: any = await Paper.findById(copy.body.data._id).lean();
+  assert.equal(after.status, "published");
+  assert.equal(after.duplicateOverride, true);
+  assert.equal(after.duplicateOf, undefined);
+  // An admin's override at upload time is remembered the same way.
+  const third = await upload(
+    admin,
+    "admin",
+    "papers",
+    {
+      ...metadata,
+      title: "Maths 2023 better scan",
+      status: "published",
+      fingerprint: await computeFingerprint(copyBytes),
+      allowDuplicate: true,
+    },
+    await typedPdf(lorem(41, 500), 9),
+  );
+  assert.equal(third.status, 201, JSON.stringify(third.body));
+  while (await runNextJob());
+  const overridden: any = await Paper.findById(third.body.data._id).lean();
+  assert.equal(overridden.status, "published");
+  assert.equal(overridden.duplicateOf, undefined);
+  // A copy found by a library scan, not an upload, is flagged but not unpublished.
+  await Paper.updateOne(
+    { _id: copy.body.data._id },
+    { $unset: { duplicateOverride: "" } },
+  );
+  const rescan = await admin.agent
+    .post("/api/admin/duplicates/scan")
+    .set("X-CSRF-Token", admin.csrf)
+    .send({ all: true });
+  assert.equal(rescan.status, 200);
+  while (await runNextJob());
+  const flagged: any = await Paper.findById(copy.body.data._id).lean();
+  assert.equal(flagged.status, "published");
+  assert.equal(flagged.duplicateOf.title, "Maths 2023 end sem");
+});
+
+test("the job reuses the browser's OCR for the same file and ignores a made-up one", async () => {
+  const { fingerprintContent } =
+    await import("../src/processing/fingerprint.js");
+  await account("contributor");
+  const contributor = await login("contributor");
+  const o = await offering();
+  const scan = await drawnPdf(3);
+  const honest = await computeFingerprint(scan, { ocr: false });
+  const ocr = {
+    chars: 400,
+    shingles: 60,
+    sketch: Array.from({ length: 60 }, (_, i) => 1000 + i * 7),
+  };
+  const sent = await upload(
+    contributor,
+    "contributor",
+    "papers",
+    {
+      title: "Scan with browser OCR",
+      offerings: [String(o._id)],
+      fingerprint: { ...honest, ocr },
+    },
+    scan,
+  );
+  assert.equal(sent.status, 201, JSON.stringify(sent.body));
+  assert.equal(await fingerprintContent("papers", sent.body.data._id), "done");
+  const stored: any = await Paper.findById(sent.body.data._id).lean();
+  assert.equal(stored.fingerprint.by, "server");
+  assert.deepEqual(
+    stored.fingerprint.ocr.sketch,
+    ocr.sketch,
+    "the browser's OCR of the same file is kept",
+  );
+  // Page hashes that do not match the file show the fingerprint was not made from
+  // it, so its OCR is not trusted either (a different sketch: the same one would be
+  // refused by the upload check as a copy of the scan above).
+  const madeUp = {
+    ...ocr,
+    sketch: Array.from({ length: 60 }, (_, i) => 5000 + i * 11),
+  };
+  const forged = await upload(
+    contributor,
+    "contributor",
+    "papers",
+    {
+      title: "Scan with forged OCR",
+      offerings: [String(o._id)],
+      fingerprint: {
+        v: FINGERPRINT_VERSION,
+        pages: [],
+        text: null,
+        ocr: madeUp,
+      },
+    },
+    await drawnPdf(4),
+  );
+  assert.equal(forged.status, 201, JSON.stringify(forged.body));
+  await fingerprintContent("papers", forged.body.data._id);
+  const checked: any = await Paper.findById(forged.body.data._id).lean();
+  assert.notDeepEqual(checked.fingerprint.ocr?.sketch, madeUp.sketch);
+});

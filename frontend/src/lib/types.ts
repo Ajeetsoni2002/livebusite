@@ -38,6 +38,8 @@ export interface ContentItem {
   /** The last correction an admin emailed to the contributor. */
   correction?: { message: string; sentAt: string };
   metadataNeedsReview?: boolean;
+  /** Set by the server when the content matches an older item; an admin decides. */
+  duplicateOf?: { item: string; title: string; similarity: number };
   featured?: boolean;
   hasThumbnail?: boolean;
   /** Storage keys served by the Pages /files route without the API. */

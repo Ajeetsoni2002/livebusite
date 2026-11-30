@@ -582,6 +582,16 @@ export default function Content({
                       {item.provenance?.conflicts?.join("; ")}
                     </p>
                   )}
+                  {item.duplicateOf && (
+                    <p className="notice">
+                      {admin ? "Possible copy: " : "Held for review: "}
+                      {item.duplicateOf.similarity}% of its content matches “
+                      {item.duplicateOf.title}”.{" "}
+                      {admin
+                        ? "Approve to keep both, or delete this one."
+                        : "An admin will check it."}
+                    </p>
+                  )}
                   {item.rejectionReason && (
                     <p className="muted">Reason: {item.rejectionReason}</p>
                   )}

@@ -30,8 +30,12 @@ const light = { thumbnail: false };
 async function afterUpload(kind: string, id: unknown, user: unknown) {
   await enqueueWatermark(kind as any, id, { requestedBy: user, hold: true });
   await enqueueJob("thumbnail", kind as any, id, { requestedBy: user });
-  // The browser's fingerprint is kept meanwhile; this recomputes it from the stored file.
-  await enqueueJob("fingerprint", kind as any, id, { requestedBy: user });
+  // The browser's fingerprint is kept meanwhile; this recomputes it from the stored file
+  // and repeats the duplicate check with it ("upload" lets the job hold a copy).
+  await enqueueJob("fingerprint", kind as any, id, {
+    requestedBy: user,
+    batch: "upload",
+  });
 }
 type Kind = "papers" | "notes";
 // What the uploader's browser computed from the PDF (see lib/fingerprint.ts).
@@ -101,11 +105,19 @@ async function guardDuplicates(
     { matches },
   );
 }
-const stamp = (fingerprint: Fingerprint, by: "browser" | "server") => ({
+const stamp = (
+  fingerprint: Fingerprint,
+  by: "browser" | "server",
+  source?: unknown,
+) => ({
   ...fingerprint,
+  ...(source ? { source } : {}),
   by,
   computedAt: new Date(),
 });
+/** An admin's choice to keep a copy is recorded, so the fingerprint job never holds it. */
+const override = (admin: boolean, allowDuplicate: unknown) =>
+  admin && allowDuplicate === true ? { duplicateOverride: true } : {};
 import { withSharedOfferings } from "./standard-subjects.js";
 import { PAYMENT_QR_REQUIRED } from "./profile.js";
 import { notifyCorrection, notifyUploads } from "./notifications.js";
@@ -505,9 +517,11 @@ export function contentWriteRouter(admin: boolean) {
                 fingerprint: stamp(
                   fingerprint,
                   rawFingerprint ? "browser" : "server",
+                  asset?._id,
                 ),
               }
             : {}),
+          ...override(admin, allowDuplicate),
         };
         if (status === "published") publishable(data);
         const item = await model.create(data);
@@ -581,8 +595,9 @@ export function contentWriteRouter(admin: boolean) {
               slug: `${slugify(input.title)}-${randomUUID().slice(0, 8)}`,
               publishedAt: state === "published" ? new Date() : null,
               ...(fingerprint
-                ? { fingerprint: stamp(fingerprint, "browser") }
+                ? { fingerprint: stamp(fingerprint, "browser", asset._id) }
                 : {}),
+              ...override(admin, allowDuplicate),
             };
             if (state === "published") publishable(data);
             const item = await model.create(data);
@@ -639,6 +654,7 @@ export function contentWriteRouter(admin: boolean) {
         });
         if (!item.asset || item.format === "markdown")
           item.fingerprint = stamp(fingerprint, "server");
+        if (admin && allowDuplicate === true) item.duplicateOverride = true;
       }
       Object.assign(item, input);
       if (admin && status)
@@ -694,8 +710,11 @@ export function contentWriteRouter(admin: boolean) {
         item.activeVersion = "original";
         item.watermark = { status: "queued", hold: true };
         item.fingerprint = fingerprint
-          ? stamp(fingerprint, "browser")
+          ? stamp(fingerprint, "browser", asset._id)
           : undefined;
+        // New content: the job judges it afresh, unless an admin chose to keep a copy.
+        item.duplicateOf = undefined;
+        if (admin && allowDuplicate === true) item.duplicateOverride = true;
         if (kind === "notes") item.format = "pdf";
         await item.save();
         await afterUpload(kind, item._id, req.user._id);
@@ -722,6 +741,11 @@ export function contentWriteRouter(admin: boolean) {
             item.rejectionReason = undefined;
             item.correction = undefined;
             item.metadataNeedsReview = false;
+            // Approving a flagged copy is the admin's decision to keep both.
+            if (item.duplicateOf) {
+              item.duplicateOverride = true;
+              item.duplicateOf = undefined;
+            }
           }
           if (action === "reject") {
             item.rejectionReason = z

@@ -188,6 +188,22 @@ const contentFields = {
     ),
     default: undefined,
   },
+  // Set by the fingerprint job when the content matches an older item (see
+  // processing/fingerprint.ts); `duplicateOverride` records an admin's decision to keep it.
+  duplicateOf: {
+    type: new Schema(
+      {
+        item: Schema.Types.ObjectId,
+        title: String,
+        similarity: Number,
+        basis: String,
+        detectedAt: Date,
+      },
+      { _id: false },
+    ),
+    default: undefined,
+  },
+  duplicateOverride: Boolean,
 };
 const paperSchema = new Schema(
   {
@@ -345,6 +361,31 @@ export const PaperRequest = model(
   "PaperRequest",
   new Schema(inboxFields, options),
 );
+// Direct messages between the admin and a contributor (see modules/messages.ts): one
+// conversation per contributor, `readAt` set when the other side has seen the message.
+const messageSchema = new Schema(
+  {
+    contributor: ref("User", true),
+    sender: ref("User", true),
+    fromAdmin: { type: Boolean, required: true },
+    body: { type: String, required: true, maxlength: 5000 },
+    // Shown to the contributor in a popup until read.
+    important: { type: Boolean, default: false },
+    attachments: [
+      new Schema({
+        key: { type: String, required: true },
+        name: { type: String, required: true },
+        size: Number,
+        mime: String,
+      }),
+    ],
+    readAt: { type: Date, default: null },
+  },
+  options,
+);
+messageSchema.index({ contributor: 1, createdAt: 1 });
+messageSchema.index({ contributor: 1, fromAdmin: 1, readAt: 1 });
+export const Message = model("Message", messageSchema);
 const visitorSchema = new Schema({
   day: String,
   visitor: String,

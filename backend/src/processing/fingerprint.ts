@@ -14,6 +14,7 @@ import {
   pairPrepared,
   prepare,
   markdownFingerprint,
+  pageSimilarity,
   percent,
   type Boilerplate,
   type Fingerprint,
@@ -121,14 +122,19 @@ export const unscannedFilter = {
 };
 
 /**
- * Computes and stores the fingerprint of one item from its source file. OCR text the
- * uploader's browser already read is kept (the file is the same), unless `reuseOcr` is
- * off; everything else is recomputed here.
+ * Computes and stores the fingerprint of one item from its source file, then repeats
+ * the duplicate check with it (see `reviewDuplicates`). OCR text the uploader's browser
+ * already read is kept (the file is the same), unless `reuseOcr` is off; everything
+ * else is recomputed here. `hold` says the item has just been uploaded: a copy found
+ * now is taken off the public list for an admin to decide.
  */
 export async function fingerprintContent(
   kind: Kind,
   id: unknown,
-  { reuseOcr = true }: { reuseOcr?: boolean } = {},
+  {
+    reuseOcr = true,
+    hold = false,
+  }: { reuseOcr?: boolean; hold?: boolean } = {},
 ) {
   const model = contentModels[kind];
   const item: any = await model
@@ -145,18 +151,29 @@ export async function fingerprintContent(
     const asset: any = source && (await FileAsset.findById(source).lean());
     if (!asset || asset.deletedAt) return "skipped";
     const previous = item.fingerprint;
-    const keptOcr =
-      reuseOcr &&
+    // The browser's fingerprint describes the file it uploaded; a server one names its file.
+    const sameFile =
       previous?.v === FINGERPRINT_VERSION &&
-      String(previous.source ?? "") === String(source) &&
-      previous.ocr?.sketch?.length
+      (previous.source
+        ? String(previous.source) === String(source)
+        : previous.by === "browser");
+    const keptOcr =
+      reuseOcr && sameFile && previous.ocr?.sketch?.length
         ? previous.ocr
         : null;
-    fingerprint = await computeFingerprint(await readAll(asset.key), {
+    const bytes = await readAll(asset.key);
+    fingerprint = await computeFingerprint(bytes, {
       ocr: config.ocrOnServer && !keptOcr,
     });
-    if (!fingerprint.text && !fingerprint.ocr && keptOcr)
-      fingerprint.ocr = keptOcr;
+    if (!fingerprint.text && !fingerprint.ocr && keptOcr) {
+      // The browser's OCR is trusted only if its page hashes agree with ours, which
+      // shows it really read this file; a made-up fingerprint earns a fresh OCR.
+      const pages = pageSimilarity(previous.pages || [], fingerprint.pages);
+      if (pages && pages.aInB >= 0.5 && pages.bInA >= 0.5)
+        fingerprint.ocr = keptOcr;
+      else if (config.ocrOnServer)
+        fingerprint = await computeFingerprint(bytes, { ocr: true });
+    }
   }
   invalidateDuplicateReport();
   await model.updateOne(
@@ -172,7 +189,69 @@ export async function fingerprintContent(
       },
     },
   );
+  await reviewDuplicates(kind, id, fingerprint, hold);
   return "done";
+}
+
+/**
+ * The check the upload route runs with the browser's fingerprint, repeated with the
+ * server's own. It catches an upload whose client sent no fingerprint or a wrong one,
+ * and two copies uploaded at the same moment, which both passed the check before
+ * either was stored. The older item is the original: the newer one is marked
+ * `duplicateOf` it, for the admin list, and when it has just been uploaded (`hold`) it
+ * is taken off the public list until an admin decides. Nothing is deleted here, and an
+ * item an admin kept on purpose (`duplicateOverride`) is left alone.
+ */
+async function reviewDuplicates(
+  kind: Kind,
+  id: unknown,
+  fingerprint: Fingerprint,
+  hold: boolean,
+) {
+  const model = contentModels[kind];
+  const item: any = await model
+    .findById(id)
+    .select("status createdAt duplicateOf duplicateOverride")
+    .lean();
+  if (!item || item.duplicateOverride) return null;
+  const matches = await findDuplicates(kind, fingerprint, {
+    exclude: id,
+    min: DUPLICATE_THRESHOLD,
+  });
+  const created = new Date(item.createdAt).getTime();
+  const original = matches.find(
+    (m) => new Date(m.item.createdAt).getTime() < created,
+  );
+  if (!original) {
+    // A flag left from a match that has since been deleted.
+    if (item.duplicateOf)
+      await model.updateOne({ _id: id }, { $unset: { duplicateOf: "" } });
+    return null;
+  }
+  const flag = {
+    item: original.item._id,
+    title: original.item.title,
+    similarity: original.similarity,
+    basis: original.basis,
+    detectedAt: new Date(),
+  };
+  const unpublish = hold && item.status === "published";
+  await model.updateOne(
+    { _id: id },
+    {
+      $set: { duplicateOf: flag, ...(unpublish ? { status: "pending" } : {}) },
+    },
+  );
+  console.info(
+    JSON.stringify({
+      duplicate: `${kind}/${id}`,
+      of: String(flag.item),
+      similarity: flag.similarity,
+      basis: flag.basis,
+      held: unpublish,
+    }),
+  );
+  return flag;
 }
 
 export type DuplicateMatch = Similarity & {
@@ -209,10 +288,11 @@ export async function findDuplicates(
     limit = 5,
   }: { exclude?: unknown; min?: number; limit?: number } = {},
 ): Promise<DuplicateMatch[]> {
+  // Only fingerprints of the current algorithm compare meaningfully with the candidate's.
   const rows: any[] = await contentModels[kind]
     .find({
       deletedAt: null,
-      "fingerprint.v": { $exists: true },
+      "fingerprint.v": FINGERPRINT_VERSION,
       ...(exclude ? { _id: { $ne: exclude } } : {}),
     })
     .select("fingerprint")
@@ -281,7 +361,7 @@ async function computePairs(min: number) {
     const model = contentModels[kind];
     unscanned[kind] = await model.countDocuments(unscannedFilter);
     const rows: any[] = await model
-      .find({ deletedAt: null, "fingerprint.v": { $exists: true } })
+      .find({ deletedAt: null, "fingerprint.v": FINGERPRINT_VERSION })
       .select("fingerprint")
       .lean();
     const found: { a: string; b: string; similarity: Similarity }[] = [];

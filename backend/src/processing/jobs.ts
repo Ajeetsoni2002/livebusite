@@ -26,8 +26,11 @@ const LEASE_MS = 10 * 60_000;
  * by an older version are re-run by the sweep below, so nobody has to press "Apply".
  * 2 = clickable site name and link at the top of each page.
  * 3 = the watermark is burned into rendered page images instead of a removable text layer.
+ * 4 = the burned watermark is neutral grey with a pattern of print-dark dots, so it
+ *     survives "black and white", contrast and colour filters; PDFs that carry their own
+ *     text watermark are burned too.
  */
-export const WATERMARK_FORMAT = 3;
+export const WATERMARK_FORMAT = 4;
 const MAX_ATTEMPTS = 3;
 type Kind = "papers" | "notes";
 
@@ -411,7 +414,10 @@ const handlers: Record<string, (job: any) => Promise<void>> = {
   watermark: watermarkJob,
   thumbnail: thumbnailJob,
   fingerprint: async (job) => {
-    await fingerprintContent(job.contentType as Kind, job.content);
+    // Right after an upload, a copy the browser's check missed is held for review.
+    await fingerprintContent(job.contentType as Kind, job.content, {
+      hold: job.batch === "upload",
+    });
   },
 };
 

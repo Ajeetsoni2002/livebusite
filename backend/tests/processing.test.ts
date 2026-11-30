@@ -59,6 +59,39 @@ async function imagePages(bytes: Buffer) {
     ).length;
   });
 }
+/**
+ * Share of pixels in the middle of the page (away from the site strip and footer) that
+ * stay dark after a "black and white" cleanup: everything lighter than `threshold`
+ * turned white. Rendered at the burn resolution, so the dots keep their size.
+ */
+async function darkRatio(bytes: Buffer, threshold: number, pageNumber = 1) {
+  const doc = await getDocument({ data: new Uint8Array(bytes), verbosity: 0 })
+    .promise;
+  const page = await doc.getPage(pageNumber);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({
+    scale: 1800 / Math.max(base.width, base.height),
+  });
+  const factory = doc.canvasFactory as any;
+  const width = Math.ceil(viewport.width),
+    height = Math.ceil(viewport.height);
+  const surface = factory.create(width, height);
+  await page.render({
+    canvasContext: surface.context,
+    viewport,
+    background: "white",
+  } as any).promise;
+  const top = Math.round(height * 0.2),
+    bottom = Math.round(height * 0.8);
+  const { data } = surface.context.getImageData(0, top, width, bottom - top);
+  let dark = 0;
+  for (let i = 0; i < data.length; i += 4)
+    if ((data[i] * 77 + data[i + 1] * 151 + data[i + 2] * 28) >> 8 < threshold)
+      dark++;
+  factory.destroy(surface);
+  await doc.loadingTask.destroy();
+  return dark / (data.length / 4);
+}
 /** Share of rendered pixels that are not white; the tiled stamp adds a lot of them. */
 async function inkRatio(bytes: Buffer, pageNumber = 1) {
   const doc = await getDocument({ data: new Uint8Array(bytes), verbosity: 0 })
@@ -253,6 +286,12 @@ test("new uploads stay private until every page is watermarked; the original is 
     (await inkRatio(marked)) > (await inkRatio(file)) * 3,
     "the burned page carries the stamp",
   );
+  // A "black and white" cleanup (every pixel lighter than mid-grey turned white),
+  // which erases a faint tint, still leaves the watermark's dots in the body of the
+  // page, where the original has no ink at all.
+  assert.equal(await darkRatio(file, 160), 0);
+  const surviving = await darkRatio(marked, 160);
+  assert.ok(surviving > 0.002, `dots left after cleanup: ${surviving}`);
   const pdf = await PDFDocument.load(marked);
   assert.match(String(pdf.getKeywords()), /buit-watermark.*buit-burned/);
   for (const page of pdf.getPages()) {
@@ -295,6 +334,40 @@ test("PDFs that already carry the name keep it but still get the clickable site 
     assert.doesNotMatch(text, new RegExp(`${code} \\| Ajeet Soni`));
   }
   const pdf = await PDFDocument.load(bytes);
+  for (const page of pdf.getPages()) {
+    const links = page.node
+      .Annots()
+      ?.asArray()
+      .map((ref) => String(pdf.context.lookup(ref)));
+    assert.ok(links?.some((a) => a.includes("(http://localhost:5173/)")));
+  }
+});
+
+test("a PDF that carries its own text watermark is still burned, so that one cannot be stripped either", async () => {
+  const { runNextJob } = await import("../src/processing/jobs.js");
+  await Setting.deleteMany({}); // defaults: burn
+  await account("admin");
+  const admin = await login("admin");
+  const { offering: o } = await offering();
+  const created = await upload(
+    admin,
+    "admin",
+    o._id,
+    await samplePdf("BE-102 - Ajeet Soni"),
+    "published",
+  );
+  while (await runNextJob());
+  const item: any = await Paper.findById(created.body.data._id).lean();
+  assert.equal(item.watermark.status, "done");
+  const bytes = await publicPdf(String(item._id));
+  assert.deepEqual(await imagePages(bytes), [1, 1]);
+  for (const text of await pageTexts(bytes)) assert.equal(text.trim(), "");
+  const pdf = await PDFDocument.load(bytes);
+  const keywords = String(pdf.getKeywords());
+  assert.match(keywords, /buit-sitelink/);
+  assert.match(keywords, /buit-burned/);
+  // No second stamp was added over the PDF's own.
+  assert.doesNotMatch(keywords, /buit-watermark/);
   for (const page of pdf.getPages()) {
     const links = page.node
       .Annots()
