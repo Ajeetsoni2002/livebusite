@@ -9,6 +9,7 @@ import { EarnFloater, EarnRibbon } from "../components/Earn";
 import { RATE } from "../lib/earn";
 const CommandPalette = lazy(() => import("../components/CommandPalette"));
 const AmbientEffects = lazy(() => import("../components/AmbientEffects"));
+const ImportantMessages = lazy(() => import("../components/ImportantMessages"));
 export default function Layout() {
   const { pathname, key: locationKey } = useLocation();
   const initialLocation = useRef(locationKey);
@@ -208,6 +209,11 @@ export default function Layout() {
         <Footer />
       </div>
       <FeedbackHost />
+      {workspace === "contributor" && (
+        <Suspense fallback={null}>
+          <ImportantMessages />
+        </Suspense>
+      )}
       <EarnFloater />
       {effects && (
         <Suspense fallback={null}>

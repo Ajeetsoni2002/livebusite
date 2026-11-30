@@ -27,6 +27,7 @@ import { analyticsRouter, analyticsAdminRouter } from "./modules/analytics.js";
 import { earningsRouter, earningsAdminRouter } from "./modules/earnings.js";
 import { careersRouter, careersAdminRouter } from "./modules/careers.js";
 import { syllabusRouter, syllabusAdminRouter } from "./modules/syllabus.js";
+import { messagesRouter, messagesAdminRouter } from "./modules/messages.js";
 
 export function createApp() {
   const app = express();
@@ -117,6 +118,7 @@ export function createApp() {
     paymentQrAdminRouter,
     careersAdminRouter,
     syllabusAdminRouter,
+    messagesAdminRouter,
   );
   app.use(
     "/api/contributor",
@@ -125,6 +127,7 @@ export function createApp() {
     requireRole("contributor"),
     profileRouter,
     earningsRouter,
+    messagesRouter,
     contentWriteRouter(false),
   );
   app.use((_req, _res, next) =>

@@ -138,6 +138,91 @@ export async function notifyCorrection(
   });
 }
 
+const quoted = (body: string) =>
+  body
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+    .map((line) => `“${line}”`);
+
+/**
+ * Emails the contributor a direct message from the admin. Returns whether the mail went
+ * out, so the admin can be told when it did not (the message is still in the workspace).
+ */
+export async function notifyMessage(
+  user: any,
+  message: { body: string; important: boolean; attachments: string[] },
+) {
+  const contact = config.contactEmail || config.adminNotifyEmail;
+  return sendMail({
+    to: user.email,
+    subject: message.important
+      ? "Important message from the BUIT Papers admin"
+      : "New message from the BUIT Papers admin",
+    ...renderEmail({
+      preheader: message.body.slice(0, 120),
+      eyebrow: message.important ? "Important message" : "New message",
+      title: message.important
+        ? "The admin needs your attention."
+        : "The admin sent you a message.",
+      paragraphs: [
+        `Hi ${firstName(user.name)},`,
+        `The admin wrote to you on BUIT Papers${message.important ? " and marked it important" : ""}:`,
+        ...quoted(message.body),
+        message.attachments.length
+          ? `Attached: ${message.attachments.join(", ")}. Open the message to download the files.`
+          : "Open your workspace to read it and reply; you can attach files to your reply.",
+      ],
+      rows: [
+        ["From", "Admin"],
+        ["Sent", now()],
+        ...(message.attachments.length
+          ? ([["Files", String(message.attachments.length)]] as [
+              string,
+              string,
+            ][])
+          : []),
+      ],
+      button: {
+        label: "Read and reply",
+        url: `${site()}/contributor/messages`,
+      },
+      note: `Questions? Contact the admin${contact ? ` at ${contact}` : ""}.`,
+    }),
+  });
+}
+
+/** Tells the admin that a contributor replied in their conversation. */
+export async function notifyReply(
+  user: any,
+  message: { body: string; attachments: string[] },
+) {
+  await sendMail({
+    to: config.adminNotifyEmail,
+    subject: `${user.name} replied: ${message.body.slice(0, 60)}${message.body.length > 60 ? "…" : ""}`,
+    ...renderEmail({
+      preheader: `${user.name} sent you a message on BUIT Papers.`,
+      eyebrow: "Contributor message",
+      title: `${user.name} wrote to you.`,
+      paragraphs: [
+        ...quoted(message.body),
+        ...(message.attachments.length
+          ? [`Attached: ${message.attachments.join(", ")}.`]
+          : []),
+      ],
+      rows: [
+        ["Contributor", `${user.name} (${user.email})`],
+        ["Sent", now()],
+      ],
+      button: {
+        label: "Open the conversation",
+        url: `${site()}/admin/messages/${user._id}`,
+      },
+    }),
+  });
+}
+
 /** Tells the contributor that the admin marked a payment to them as done. */
 export async function notifyPayout(
   user: any,

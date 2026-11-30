@@ -41,6 +41,7 @@ const Login = lazy(() =>
   Taxonomy = lazy(() => import("../features/staff/Taxonomy")),
   StaffSettings = lazy(() => import("../features/staff/Settings")),
   Contributors = lazy(() => import("../features/staff/Contributors")),
+  Messages = lazy(() => import("../features/staff/Messages")),
   Inbox = lazy(() => import("../features/staff/Inbox"));
 const Analytics = lazy(() => import("../features/staff/Analytics"));
 const MyEarnings = lazy(() =>
@@ -131,6 +132,11 @@ export default function App() {
                   <Route path="duplicates" element={<Duplicates />} />
                   <Route path="taxonomy" element={<Taxonomy />} />
                   <Route path="contributors" element={<Contributors />} />
+                  <Route path="messages" element={<Messages />} />
+                  <Route
+                    path="messages/:contributorId"
+                    element={<Messages />}
+                  />
                   <Route path="inbox" element={<Inbox />} />
                   <Route path="audit" element={<Inbox audit />} />
                   <Route path="analytics" element={<Analytics />} />
@@ -146,6 +152,7 @@ export default function App() {
                   <Route path="notes" element={<Content kind="notes" />} />
                   <Route path="upload" element={<Upload />} />
                   <Route path="earnings" element={<MyEarnings />} />
+                  <Route path="messages" element={<Messages />} />
                   <Route path="profile" element={<ContributorProfile />} />
                 </Route>
               </Route>

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api, errorMessage } from "../../lib/api";
 import ContributorRequests from "./ContributorRequests";
 import { confirmDialog, promptDialog } from "../../components/Feedback";
@@ -19,6 +20,7 @@ type Contributor = {
   createdAt?: string;
 };
 export default function Contributors() {
+  const navigate = useNavigate();
   const [message, setMessage] = useState(""),
     [history, setHistory] = useState<{ title: string; status: string }[]>([]),
     query = useQuery({
@@ -95,6 +97,11 @@ export default function Contributors() {
                 </td>
                 <td>
                   <div className="row-actions">
+                    <button
+                      onClick={() => navigate(`/admin/messages/${user._id}`)}
+                    >
+                      Message
+                    </button>
                     <button
                       onClick={() =>
                         run(() =>

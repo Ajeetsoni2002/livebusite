@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
   BookOpenCheck,
@@ -14,6 +14,7 @@ import {
   Inbox,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   NotebookPen,
   ScrollText,
   Search,
@@ -56,6 +57,7 @@ export default function Workspace() {
           ["taxonomy", "Branches & subjects", FolderTree],
           ["syllabus", "Syllabus", BookOpenCheck],
           ["contributors", "Contributors", Users],
+          ["messages", "Messages", MessageSquare],
           ["payouts", "Payouts", IndianRupee],
           ["jobs", "Jobs & internships", BriefcaseBusiness],
           ["inbox", "Reports & requests", Inbox],
@@ -68,8 +70,18 @@ export default function Workspace() {
           ["notes", "My notes", NotebookPen],
           ["upload", "Upload papers / notes", Upload],
           ["earnings", "My earnings", IndianRupee],
+          ["messages", "Messages", MessageSquare],
           ["profile", "My profile", UserRound],
         ];
+  // Unread direct messages, shown as a count next to "Messages".
+  const unread = useQuery({
+    queryKey: ["messages-unread", user.role],
+    queryFn: async () =>
+      (await api.get(`/${user.role}/messages/unread`)).data.data
+        .unread as number,
+    refetchInterval: 60_000,
+    retry: false,
+  });
   useEffect(() => {
     try {
       localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
@@ -172,6 +184,14 @@ export default function Workspace() {
             >
               <Icon size={18} aria-hidden />
               <span className="nav-label">{label}</span>
+              {path === "messages" && (unread.data || 0) > 0 && (
+                <span
+                  className="unread-badge nav-badge"
+                  aria-label={`${unread.data} unread`}
+                >
+                  {unread.data}
+                </span>
+              )}
             </NavLink>
           ))}
           <button
